@@ -1,7 +1,7 @@
 # Deploying Anvaya to DigitalOcean App Platform
 
 This is a runbook for going from a fresh DO account to a live URL. It assumes
-the repo is at https://github.com/Aesthetic002/Insta-Auto and you've redeemed
+the repo is at https://github.com/Aesthetic002/promote and you've redeemed
 the GitHub Student Pack DO credit.
 
 ## 1. Push code to GitHub
@@ -42,7 +42,7 @@ That's your production `DATABASE_URL`.
 In the DO dashboard:
 
 1. **Apps → Create App**
-2. Source: **GitHub** → authorize → pick `Aesthetic002/Insta-Auto` → branch `main`
+2. Source: **GitHub** → authorize → pick `Aesthetic002/promote` → branch `main`
 3. Resource type: **Web Service** (auto-detected as Dockerfile)
 4. Plan: **Basic / 1 GB RAM / 1 vCPU (~$12-14/mo)** — NOT the $5 tier; Chromium needs the headroom
 5. HTTP port: **4000**
