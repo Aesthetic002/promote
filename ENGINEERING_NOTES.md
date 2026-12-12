@@ -1,21 +1,11 @@
-# Promote — Multi-Platform Social Media Automation SaaS
+# Promote — Engineering Notes
 
 A full-stack, multi-tenant SaaS that lets creators and their editors upload media,
 auto-generate captions with AI, schedule posts, and publish to multiple social
 platforms simultaneously — with an email approval workflow and a drag-and-drop
 content calendar. Ported and rebuilt from an original n8n automation workflow
-into a production Next.js application deployed on DigitalOcean.
-
-**Live:** deployed on DigitalOcean App Platform (Docker) · **Repo:** private
-
----
-
-## Elevator pitch (résumé one-liner)
-
-> Built and shipped a multi-tenant social-media scheduling SaaS (Next.js 16,
-> TypeScript, Prisma/PostgreSQL) with OAuth publishing to 5 platforms, AI caption
-> generation, cloud-storage import (Dropbox/Google Drive), an email approval flow,
-> and a cron-driven scheduler — deployed via Docker on DigitalOcean.
+into a Next.js application that runs as a Docker service (deploy guides for
+DigitalOcean App Platform and Render).
 
 ---
 
@@ -58,16 +48,16 @@ to. Permission checks gate every mutating action to the correct workspace.
 | **Deployment** | Docker (multi-stage, Next.js standalone output) on DigitalOcean App Platform + Managed Postgres |
 | **Integrations** | Instagram, Facebook, LinkedIn, Pinterest, YouTube (publishing); Dropbox, Google Drive (import) |
 
-**Scale of the codebase:** ~37 API route handlers, 12 Prisma models, 10 sequential
-migrations, 6 platform publish adapters, 4 OAuth provider flows.
+**Scale of the codebase:** 37 API route handlers, 12 Prisma models, 9 sequential
+migrations, 5 platform publish adapters behind one dispatch router, 7 OAuth
+connect flows (plus Google sign-in).
 
 ---
 
-## Notable engineering complexities (the interesting part)
+## Notable engineering challenges
 
-### 1. Five real OAuth integrations, each with its own quirks
-Every platform authenticates and publishes differently, and each was reverse-engineered
-from its docs:
+### 1. Five OAuth publishing integrations, each with its own quirks
+Every platform authenticates and publishes differently:
 - **Instagram/Facebook (Meta Graph):** two-step "create media container → publish"
   flow; discovering the user's Pages via the `granular_scopes` fallback because
   `/me/accounts` returns empty under Business Login.
@@ -126,10 +116,9 @@ server-side before the action runs.
 
 ---
 
-## Product evolution (shows product judgment, not just coding)
+## Product evolution
 
-The project pivoted twice, and I built + then cleanly removed a major feature — which
-is itself a demonstrable skill:
+The project pivoted twice, including adding and later removing a major subsystem:
 - **v1:** faithful port of an n8n Instagram-reels workflow into a real app.
 - **v2:** expanded to multi-platform + a Canva-style **template studio** (server-side
   video rendering with Remotion + headless Chromium on the container) with a
@@ -138,20 +127,19 @@ is itself a demonstrable skill:
 - **v3:** de-scoped the rendering engine entirely (it was memory-heavy and off-mission),
   cleanly reverting the schema (dropping tables/enums via migration), Dockerfile
   (removing Chromium/FFmpeg deps), and dependencies — then refocused on being a
-  best-in-class **posting tool**: richer calendar, published-post notifications, and
-  more platform/storage integrations.
+  **posting tool**: richer calendar, published-post notifications, and more
+  platform/storage integrations.
 
-Managing that scope change — adding a complex subsystem, validating it in production,
-then surgically removing it without breaking the working product — required careful
-migration design and dependency hygiene.
+The removal was done through forward migrations (dropping the render-job, media-library
+and business-profile tables and their enums) so the live database never had to be reset.
 
 ---
 
-## Skills demonstrated
+## Technical scope
 
 - **Full-stack TypeScript** across App-Router server components, route handlers, and client UI.
-- **OAuth 2.0 end-to-end** for 7 providers, including token refresh, encryption, and provider-specific publish protocols.
-- **Relational data modeling** + iterative, reversible schema migrations under a live database.
-- **Third-party API integration** (Meta Graph, LinkedIn, YouTube Data, Pinterest, Dropbox, Google Drive, Gemini, Cloudinary, Resend).
-- **DevOps:** Docker multi-stage builds, managed Postgres, cron scheduling, environment/secrets management, production debugging.
-- **Product engineering:** roles/permissions, approval workflows, and knowing when to *remove* a feature.
+- **OAuth 2.0** for 7 providers, including token refresh, encryption at rest, and provider-specific publish protocols.
+- **Relational data modeling** with iterative schema migrations against a live database.
+- **Third-party APIs:** Meta Graph, LinkedIn, YouTube Data, Pinterest, Dropbox, Google Drive, Gemini, Cloudinary, Resend.
+- **DevOps:** Docker multi-stage builds, managed Postgres, external cron scheduling, environment/secrets management.
+- **Product features:** roles/permissions, approval workflows, scheduling calendar.

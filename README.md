@@ -1,7 +1,7 @@
 # Promote — Multi-Platform Social Media Automation
 
 Upload once, let AI write the caption, and auto-publish to Instagram, Facebook,
-LinkedIn, and YouTube — with a scheduling calendar, an email approval workflow,
+LinkedIn, Pinterest, and YouTube — with a scheduling calendar, an email approval workflow,
 and media import from Dropbox and Google Drive.
 
 A full-stack, multi-tenant SaaS built with **Next.js 16, TypeScript, Prisma/PostgreSQL**.
@@ -11,9 +11,6 @@ A full-stack, multi-tenant SaaS built with **Next.js 16, TypeScript, Prisma/Post
 [![Promote demo: upload a photo, AI writes the caption, publish to Instagram](https://img.youtube.com/vi/TjVlBeMj7Oc/maxresdefault.jpg)](https://youtu.be/TjVlBeMj7Oc)
 
 _78-second walkthrough: create a post, generate the caption with Gemini, preview it, and publish it live to Instagram._
-
-> _Screenshots: drop images into `docs/screenshots/` and reference them here —_
-> _e.g. dashboard, calendar (month/week/list), post editor with live platform previews._
 
 ---
 
