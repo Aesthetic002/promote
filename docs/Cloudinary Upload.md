@@ -1,6 +1,6 @@
 ---
 tags: [cloudinary, upload, video, signed-url]
-date: 2026-05-10
+date: 2026-08-13
 parent: "[[README]]"
 ---
 
@@ -24,7 +24,11 @@ How videos are uploaded directly from the browser to Cloudinary, sidestepping ou
 
 ## Why Direct Uploads
 
-Vercel serverless functions cap request bodies at **4.5 MB** and execution at **60 seconds** (Hobby) — nowhere near enough for typical reel videos (often 30–100 MB). Sending the file through our API is a non-starter.
+Routing large media through the app process is wasteful and, on serverless hosts,
+outright impossible (request-body and timeout caps kill uploads of typical 30–100 MB
+videos). Direct browser → Cloudinary keeps heavy bytes off the app server on every
+host. Cloud imports from Dropbox/Drive follow a separate server-side path — see
+[[Cloud Import]].
 
 **Pattern**: server signs upload params with `CLOUDINARY_API_SECRET`; browser POSTs the file directly to Cloudinary using those signed params; browser then tells our API the resulting `secure_url` to persist as a `Post`.
 

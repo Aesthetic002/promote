@@ -1,12 +1,13 @@
 ---
 tags: [environment, configuration, secrets, env-vars]
-date: 2026-05-10
+date: 2026-08-13
 parent: "[[README]]"
 ---
 
 # Environment Variables
 
-Every env var the app reads, what it's for, where to get it, and what happens if it's missing.
+Every env var the app reads, what it's for, where to get it, and what happens if
+it's missing.
 
 ---
 
@@ -14,11 +15,14 @@ Every env var the app reads, what it's for, where to get it, and what happens if
 
 - [[#Quick Reference|Quick Reference]]
 - [[#Database|Database]]
-- [[#Auth|Auth]]
-- [[#Meta / Instagram|Meta / Instagram]]
+- [[#Auth / Public URL|Auth / Public URL]]
+- [[#Google (login + Drive + YouTube)|Google (login + Drive + YouTube)]]
+- [[#Meta / Instagram + Facebook|Meta / Instagram + Facebook]]
+- [[#LinkedIn|LinkedIn]]
+- [[#Dropbox|Dropbox]]
 - [[#Gemini|Gemini]]
 - [[#Cloudinary|Cloudinary]]
-- [[#Resend Email|Resend Email]]
+- [[#Email|Email]]
 - [[#Secrets|Secrets]]
 - [[#Generation Commands|Generation Commands]]
 
@@ -28,24 +32,23 @@ Every env var the app reads, what it's for, where to get it, and what happens if
 
 | Var | Required | Used in |
 |---|---|---|
-| `DATABASE_URL` | yes | Prisma (`lib/db.ts`, all migrations) |
-| `NEXTAUTH_URL` | local only | NextAuth (auto-detected in prod) |
+| `DATABASE_URL` | yes | Prisma (all DB access) — in prod injected by the Render blueprint |
+| `AUTH_URL` | yes in prod | public origin for OAuth `redirect_uri` (`lib/origin.ts`) |
+| `NEXTAUTH_URL` | yes in prod | same public origin (kept in sync with `AUTH_URL`) |
+| `AUTH_TRUST_HOST` | yes in prod | `true` — trust the proxy host header |
 | `NEXTAUTH_SECRET` | yes | NextAuth JWT signing |
-| `GOOGLE_CLIENT_ID` | yes | Google sign-in |
-| `GOOGLE_CLIENT_SECRET` | yes | Google sign-in |
-| `META_APP_ID` | yes | IG OAuth + token exchange |
-| `META_APP_SECRET` | yes | IG OAuth + debug_token |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | yes | login + Drive + YouTube |
+| `META_APP_ID` / `META_APP_SECRET` | yes | IG + FB OAuth + publishing |
 | `META_GRAPH_VERSION` | optional | defaults to `v23.0` |
+| `LINKEDIN_CLIENT_ID` / `LINKEDIN_CLIENT_SECRET` | for LinkedIn | LinkedIn OAuth + publishing |
+| `DROPBOX_APP_KEY` / `DROPBOX_APP_SECRET` | for Dropbox | Dropbox import |
 | `GEMINI_API_KEY` | yes | Caption generation |
-| `CLOUDINARY_CLOUD_NAME` | yes | Upload signing + URL building |
-| `CLOUDINARY_API_KEY` | yes | Upload signing |
-| `CLOUDINARY_API_SECRET` | yes | Upload signing (server-only, NEVER ship to client) |
-| `CLOUDINARY_UPLOAD_PRESET` | optional | Reserved; not currently used |
-| `RESEND_API_KEY` | yes | Approval emails |
-| `RESEND_FROM_EMAIL` | yes | Sender identity |
+| `CLOUDINARY_CLOUD_NAME` / `_API_KEY` / `_API_SECRET` | yes | media upload + import |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` | recommended | email (primary transport) |
+| `RESEND_API_KEY` / `RESEND_FROM_EMAIL` | optional | email (fallback) |
 | `CRON_SECRET` | yes | Cron endpoint auth |
 | `APPROVAL_TOKEN_SECRET` | yes | HMAC signing of approval URLs |
-| `ENCRYPTION_KEY` | yes | AES-256 of IG tokens at rest |
+| `ENCRYPTION_KEY` | yes | AES-256 of tokens at rest |
 
 ---
 
@@ -55,48 +58,102 @@ Every env var the app reads, what it's for, where to get it, and what happens if
 DATABASE_URL="postgresql://user:password@host/dbname?sslmode=require"
 ```
 
-- Get from Neon → Project → Connection details → **Pooled connection** (recommended for serverless).
-- Sanity check: `npx prisma migrate dev` succeeds when this works.
+- **Local:** your local Postgres (see `docker-compose.yml`).
+- **Prod (Render):** injected automatically from the managed Postgres by the
+  blueprint (`fromDatabase`). **Do not set it manually** in Render.
+- **Running migrations against Render** uses the DB's **External** connection string
+  in a shell var (see [[Deployment#Run database migrations]]).
 
-If missing → Prisma fails immediately at any DB operation with a clear error.
+If missing → Prisma fails immediately at any DB operation.
 
 ---
 
-## Auth
+## Auth / Public URL
 
 ```bash
-NEXTAUTH_URL="http://localhost:4000"           # local only
-NEXTAUTH_SECRET="..."                          # any random 32-byte base64
+AUTH_URL="https://promote.jayree.io"
+NEXTAUTH_URL="https://promote.jayree.io"
+AUTH_TRUST_HOST="true"
+NEXTAUTH_SECRET="..."          # any random 32-byte base64
+```
+
+> [!danger] On Render you MUST set AUTH_URL/NEXTAUTH_URL
+> Behind Render's TLS-terminating proxy, `request.url` resolves to the internal
+> container address (`0.0.0.0:PORT`). `lib/origin.ts` (`getPublicOrigin`) reads
+> `AUTH_URL` / `NEXTAUTH_URL` to build correct OAuth `redirect_uri`s. If unset (or an
+> empty string), OAuth breaks with `redirect_uri` errors. This is the opposite of the
+> old Vercel advice ("omit in prod") — Vercel auto-detected; Render does not.
+
+- No trailing slash. Use your custom domain if you have one.
+- `AUTH_TRUST_HOST=true` is required so Auth.js trusts the proxied host header.
+- `NEXTAUTH_SECRET` signs the session JWT; rotating it invalidates all sessions.
+
+---
+
+## Google (login + Drive + YouTube)
+
+```bash
 GOOGLE_CLIENT_ID="...apps.googleusercontent.com"
 GOOGLE_CLIENT_SECRET="GOCSPX-..."
 ```
 
-- `NEXTAUTH_URL`: in production, **don't set it** — NextAuth v5 auto-detects from request headers. Setting it to a wrong value (like leaving localhost in prod) breaks OAuth callbacks.
-- `NEXTAUTH_SECRET`: signs the session JWT. Rotate to invalidate all sessions.
-- Google credentials: GCP Console → Credentials → create **OAuth Client ID** → Web application.
-  - Authorized redirect URIs: `http://localhost:4000/api/auth/callback/google` (local) + `https://<vercel>/api/auth/callback/google` (prod).
+One Google OAuth client serves **three** flows — sign-in, Google Drive import, and
+YouTube publishing. Authorized redirect URIs:
 
-If `GOOGLE_CLIENT_ID` is missing → sign-in fails silently (the form action redirects to nowhere).
+```
+https://<host>/api/auth/callback/google
+https://<host>/api/drive/callback
+https://<host>/api/youtube/callback
+```
+
+> [!warning] Sensitive scopes need test users
+> `drive.readonly` and `youtube.upload` are sensitive. While the app is unverified,
+> only accounts added under **OAuth consent screen → Audience → Test users** can
+> authorize them. Add yourself there or Drive/YouTube connect is blocked.
 
 ---
 
-## Meta / Instagram
+## Meta / Instagram + Facebook
 
 ```bash
 META_APP_ID="..."
 META_APP_SECRET="..."
-META_GRAPH_VERSION="v23.0"      # optional, defaults to v23.0
+META_GRAPH_VERSION="v23.0"      # optional
 ```
 
-- developers.facebook.com → My Apps → your App → Settings → Basic.
-- App type: **Business**.
-- Required products: **Facebook Login** + **Instagram Graph API**.
-- Valid OAuth Redirect URIs: `http://localhost:4000/api/instagram/callback` (local) + `https://<vercel>/api/instagram/callback` (prod).
-- Pin the Graph API version in env so we don't get surprised by Meta's quarterly version bumps. Update with care; minor versions change scope availability.
-
-If missing → `IG_SCOPES` builder throws when `/api/instagram/connect` is hit.
+- developers.facebook.com → your App → Settings → Basic. App type **Business**.
+- Products: **Facebook Login** + **Instagram Graph API**.
+- Valid OAuth Redirect URIs: `https://<host>/api/instagram/callback` and
+  `https://<host>/api/facebook/callback`.
 
 See [[Instagram Publishing#OAuth Connect Flow]].
+
+---
+
+## LinkedIn
+
+```bash
+LINKEDIN_CLIENT_ID="..."
+LINKEDIN_CLIENT_SECRET="..."
+```
+
+- linkedin.com/developers → your app → Auth.
+- Authorized redirect URL: `https://<host>/api/linkedin/callback`.
+
+---
+
+## Dropbox
+
+```bash
+DROPBOX_APP_KEY="..."
+DROPBOX_APP_SECRET="..."
+```
+
+- dropbox.com/developers/apps → your app → **Settings** tab → OAuth 2 → Redirect URIs:
+  `https://<host>/api/dropbox/callback`.
+- **Permissions** tab: enable `files.metadata.read` + `files.content.read` and
+  **Submit**. Scopes are baked into the token at connect time — changing them means
+  reconnecting. See [[Cloud Import#Scopes and gotchas]].
 
 ---
 
@@ -106,10 +163,8 @@ See [[Instagram Publishing#OAuth Connect Flow]].
 GEMINI_API_KEY="..."
 ```
 
-- Get from https://aistudio.google.com/app/apikey
-- Free tier: see [[Caption Generation#Cost / Quota]].
-
-If missing → caption generation throws "GEMINI_API_KEY is not set" clearly.
+From https://aistudio.google.com/app/apikey. If missing → caption generation throws
+clearly. See [[Caption Generation]].
 
 ---
 
@@ -117,31 +172,42 @@ If missing → caption generation throws "GEMINI_API_KEY is not set" clearly.
 
 ```bash
 CLOUDINARY_CLOUD_NAME="djgs90vay"     # public, appears in URLs
-CLOUDINARY_API_KEY="..."              # public-ish (gets sent to browser in signing response)
+CLOUDINARY_API_KEY="..."              # sent to browser in the signing response
 CLOUDINARY_API_SECRET="..."           # SECRET — server-only, never ship to client
 CLOUDINARY_UPLOAD_PRESET=""           # reserved, not currently used
 ```
 
 > [!danger] CLOUDINARY_API_SECRET is server-only
-> The Cloudinary signing endpoint returns `apiKey` (safe) but never `apiSecret`. Don't accidentally `process.env.CLOUDINARY_API_SECRET` in a client component or `'use server'` boundary that returns it to the browser.
+> The signing endpoint returns `apiKey` (safe) but never `apiSecret`. Never return
+> `process.env.CLOUDINARY_API_SECRET` across a client/server boundary.
 
-Get from cloudinary.com → Dashboard → API Keys.
-
-If missing → upload-sign endpoint fails clearly.
+See [[Cloudinary Upload]].
 
 ---
 
-## Resend Email
+## Email
+
+Two transports; the app picks based on whether `SMTP_HOST` is set (`lib/email/resend.ts`).
 
 ```bash
+# Primary: Gmail SMTP (recommended)
+SMTP_HOST="smtp.gmail.com"
+SMTP_PORT="587"
+SMTP_USER="you@gmail.com"
+SMTP_PASS="<16-char Gmail app password>"
+SMTP_FROM="Promote <you@gmail.com>"   # From MUST match SMTP_USER
+
+# Fallback: Resend (used only if SMTP_HOST is unset)
 RESEND_API_KEY="re_..."
-RESEND_FROM_EMAIL="Reels Bot <onboarding@resend.dev>"
+RESEND_FROM_EMAIL="Promote <onboarding@resend.dev>"
 ```
 
-- API key: https://resend.com/api-keys.
-- From email: see [[Approval Flow#Resend domain]] for the sandbox-vs-verified distinction.
-
-If missing → approval emails fail (caught and logged; doesn't block the schedule).
+- Gmail requires the `From` to match the authenticated account, so the app prefers
+  `SMTP_FROM`/`SMTP_USER` when SMTP is active.
+- The Gmail app password requires 2-Step Verification and is shown **once** at
+  creation (https://myaccount.google.com/apppasswords) — strip its spaces.
+- Resend's sandbox sender only delivers to the Resend account owner until a domain is
+  verified. See [[Approval Flow#Resend domain]].
 
 ---
 
@@ -150,22 +216,18 @@ If missing → approval emails fail (caught and logged; doesn't block the schedu
 ```bash
 CRON_SECRET="..."              # Bearer token for /api/cron/*
 APPROVAL_TOKEN_SECRET="..."    # HMAC key for /approve/[token]
-ENCRYPTION_KEY="..."           # AES-256 key for IgAccount.pageAccessToken
+ENCRYPTION_KEY="..."           # AES-256 key for tokens at rest
 ```
 
-All three are 32-byte base64-encoded random values. Generate with:
-
-```powershell
-[Convert]::ToBase64String((1..32 | %{[byte](Get-Random -Max 256)}))
-```
+All three are 32-byte base64 random values.
 
 | Secret | Rotation effect |
 |---|---|
-| `CRON_SECRET` | safe to rotate; cron-job.org / Vercel cron need updated header |
+| `CRON_SECRET` | safe to rotate; update the cron-job.org header |
 | `APPROVAL_TOKEN_SECRET` | rotation invalidates all in-flight approval emails |
-| `ENCRYPTION_KEY` | **rotation bricks every existing IG connection** — see [[Instagram Publishing#Token security]] |
+| `ENCRYPTION_KEY` | **rotation makes every stored token unreadable** — users must reconnect. See [[Instagram Publishing#Token security]] |
 
-If missing → respective subsystem throws clearly at first use (e.g. `CRON_SECRET` missing → cron returns 401).
+If missing → the respective subsystem throws clearly at first use.
 
 ---
 
@@ -195,7 +257,7 @@ Get-Content .env | ForEach-Object {
 
 ## Cross-references
 
-- [[Deployment#Env Var Mapping]] — what to copy into Vercel
+- [[Deployment#Env Var Mapping]] — what Render sets vs. what you set
+- `RENDER_DEPLOY.md` — the deploy checklist at the repo root
 - [[Instagram Publishing#Token security]] — why `ENCRYPTION_KEY` is special
-- [[Approval Flow#Resend domain]] — `RESEND_FROM_EMAIL` choices
-- [[Scheduling and Cron#Auth]] — how `CRON_SECRET` is consumed
+- [[Approval Flow#Resend domain]] — email sender choices

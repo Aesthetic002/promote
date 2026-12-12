@@ -1,6 +1,6 @@
 ---
 tags: [stack, versioning, dependencies, gotchas]
-date: 2026-05-10
+date: 2026-08-13
 parent: "[[README]]"
 ---
 
@@ -40,6 +40,7 @@ From `package.json` (as of v1 deploy, 2026-05-10):
     "shadcn": "^4.7.0",
     "@google/genai": "^2.0.1",
     "resend": "...",
+    "nodemailer": "...",
     "lucide-react": "^1.14.0",
     "tailwind-merge": "^3.5.0",
     "class-variance-authority": "^0.7.1"

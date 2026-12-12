@@ -1,6 +1,6 @@
 ---
 tags: [approval, email, hmac, security, workflow]
-date: 2026-05-10
+date: 2026-08-13
 parent: "[[README]]"
 ---
 
@@ -158,8 +158,13 @@ The full email lives in source code, versioned with the rest of the app — no s
 
 | Value | Behavior |
 |---|---|
-| `Reels Bot <onboarding@resend.dev>` (sandbox) | Free, no setup. **Only delivers to the email tied to your Resend account.** Anything else silently bounces. |
-| `Reels Bot <noreply@yourdomain.com>` (verified) | Delivers to anyone after you verify the domain in Resend → Domains. Required before you onboard real users. |
+| `Promote <onboarding@resend.dev>` (sandbox) | Free, no setup. **Only delivers to the email tied to your Resend account.** Anything else silently bounces. |
+| `Promote <noreply@yourdomain.com>` (verified) | Delivers to anyone after you verify the domain in Resend → Domains. Required before you onboard real users. |
+
+> [!note] Gmail SMTP is the primary transport now
+> The app uses Gmail SMTP (nodemailer) when `SMTP_HOST` is set, falling back to Resend
+> otherwise. The Resend notes above apply only to the fallback path. See
+> [[Environment Variables#Email]].
 
 > [!warning] Sandbox sender silently fails for other recipients
 > Editors won't get invite emails, approval emails won't reach the user's actual email if it differs. Verify a domain before user testing.

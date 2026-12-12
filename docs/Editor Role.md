@@ -1,6 +1,6 @@
 ---
 tags: [editor, collaboration, roles, workspace, permissions]
-date: 2026-05-10
+date: 2026-08-13
 parent: "[[README]]"
 ---
 
@@ -81,7 +81,7 @@ sequenceDiagram
         App-->>Creator: success
     end
 
-    Note over Editor: opens Reels Bot
+    Note over Editor: opens Promote
     Editor->>App: Settings → see incoming request
     Editor->>App: click Accept
     App->>DB: status=ACCEPTED, respondedAt=now
