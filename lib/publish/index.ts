@@ -161,7 +161,7 @@ async function sendPublishedEmail(
       to: creator.email,
       subject: `Published: ${post.outline}`,
       html: publishedEmailHtml({
-        appUrl: appUrl || "https://seashell-app-3hblv.ondigitalocean.app",
+        appUrl: appUrl || "https://promote.jayree.io",
         recipientName: creator.name,
         outline: post.outline,
         caption: post.caption ?? "",

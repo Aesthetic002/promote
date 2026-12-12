@@ -1,12 +1,12 @@
 ---
-tags: [architecture, system-design, reels-bot]
-date: 2026-05-10
+tags: [architecture, system-design, promote]
+date: 2026-08-13
 parent: "[[README]]"
 ---
 
 # Architecture
 
-How Reels Bot is composed: services, data flow, request paths.
+How Promote is composed: services, data flow, request paths.
 
 ---
 
@@ -30,35 +30,40 @@ flowchart TB
         UI[React UI]
     end
 
-    subgraph Vercel["Vercel (Next.js 16)"]
-        Edge[Edge Proxy / Auth check]
+    subgraph Render["Render (Next.js 16, persistent Node server)"]
+        Proxy[Auth.js proxy / auth check]
         SSR[Server Components & Route Handlers]
-        DCron[Daily cron - refresh tokens]
     end
 
-    subgraph DB["Neon Postgres"]
+    subgraph DB["Render Postgres"]
         Users[(User, Account, Session)]
-        Posts[(Post, IgAccount, Preferences)]
+        Posts[(Post, PostTarget, SocialAccount, Preferences)]
+        Storage[(StorageConnection)]
         Assignments[(EditorAssignment)]
     end
 
     subgraph Ext["External services"]
         CL[Cloudinary]
-        MG[Meta Graph API v23]
+        MG[Meta Graph API]
+        LI[LinkedIn API]
+        YT[YouTube Data v3]
         GM[Google Gemini]
-        RS[Resend]
+        EM[Gmail SMTP / Resend]
+        Cloud[Dropbox / Google Drive]
         CJ[cron-job.org]
     end
 
-    UI -->|HTTP| Edge
-    Edge --> SSR
+    UI -->|HTTP| Proxy
+    Proxy --> SSR
     SSR <--> DB
     UI -->|signed direct upload| CL
+    SSR -->|import media| Cloud
     SSR --> MG
+    SSR --> LI
+    SSR --> YT
     SSR --> GM
-    SSR --> RS
-    DCron --> MG
-    CJ -->|every 1m, bearer auth| SSR
+    SSR --> EM
+    CJ -->|publish loop + daily refresh, bearer auth| SSR
 ```
 
 ---
@@ -98,7 +103,7 @@ sequenceDiagram
     end
 ```
 
-The proxy uses a **separate edge-safe config** (`auth.config.ts`) without the Prisma adapter, so it can run in the edge runtime where Prisma can't. The full server-side `auth()` function uses the database-backed config from `auth.ts`. See [[Authentication and Authorization#Edge vs Node split]].
+The proxy uses a **separate lightweight config** (`auth.config.ts`) without the Prisma adapter — kept split for compatibility with Auth.js's proxy/middleware execution. The full server-side `auth()` function uses the database-backed config from `auth.ts`. On Render everything runs in one persistent Node server (no Vercel edge network), but the config split is retained. See [[Authentication and Authorization#Edge vs Node split]].
 
 ---
 
@@ -128,7 +133,7 @@ sequenceDiagram
     UI->>UI: router.push(/posts)
 ```
 
-The video bytes never touch our server. This sidesteps Vercel's 4.5 MB request body cap and 60-second function timeout.
+The video bytes never touch our server on device uploads. (Cloud imports from Dropbox/Drive follow a different path — see [[Cloud Import]].) Direct-to-Cloudinary keeps large media off the app server regardless of host.
 
 Thumbnail is derived purely from a Cloudinary URL transform — no extra request, no extra storage. See [[Cloudinary Upload#Thumbnail trick]].
 
@@ -184,7 +189,13 @@ sequenceDiagram
     end
 ```
 
-See [[Approval Flow]] for token mechanics, [[Scheduling and Cron]] for the queue claim pattern, [[Instagram Publishing]] for Meta Graph specifics.
+> [!note] The diagram shows the Instagram path
+> The publish step is now a **fan-out router**: for a multi-account post the cron
+> calls `publishPostToTargets`, which walks each `PostTarget` and dispatches to the
+> right platform adapter (IG / FB / LinkedIn / YouTube). The IG container/poll/publish
+> shown here is one adapter. See [[Publishing]].
+
+See [[Approval Flow]] for token mechanics, [[Scheduling and Cron]] for the queue claim pattern, [[Publishing]] for the fan-out router, and [[Instagram Publishing]] for Meta Graph specifics.
 
 ---
 
@@ -193,17 +204,20 @@ See [[Approval Flow]] for token mechanics, [[Scheduling and Cron]] for the queue
 | Entity | Where | Why |
 |---|---|---|
 | User identity, sessions | Postgres (NextAuth Prisma adapter) | Session JWT-encoded but User+Account rows persisted for audit & multi-provider readiness |
-| Posts, IG accounts, preferences | Postgres | Core state |
-| Page access tokens | Postgres, **encrypted with AES-256-GCM** | Token theft → posting on user's behalf, treated as secret at rest |
+| Posts, targets, social accounts, preferences | Postgres | Core state |
+| Access/refresh tokens (social + storage) | Postgres, **encrypted with AES-256-GCM** | Token theft → posting on user's behalf, treated as secret at rest |
 | Approval tokens | Stateless — HMAC-signed | No DB lookup; token IS the auth |
-| Videos | Cloudinary | Heavy bytes; their CDN handles delivery to Meta during publish |
+| Videos/photos | Cloudinary | Heavy bytes; their CDN delivers to each platform during publish |
 | Email templates | In-source HTML strings | Simple, versioned with code |
 
 ---
 
 ## Edge vs Node Boundary
 
-Next.js 16 has two runtimes; they affect what code runs where:
+Next.js supports two runtimes, and the Auth.js config is split accordingly. On
+Render the whole app runs in one persistent **Node** server (no separate edge
+network), but the split is kept because the Auth.js proxy config must stay free of
+the Prisma adapter:
 
 ```mermaid
 flowchart LR
@@ -223,7 +237,11 @@ flowchart LR
     layouts -.uses.-> authfull
 ```
 
-**Why split:** The edge proxy needs to run on Vercel's edge network for fast auth checks on every request — but Prisma can't run there. So `auth.config.ts` exports an edge-safe config (just providers + JWT callbacks); `auth.ts` extends it with the Prisma adapter for full DB-backed sign-in. See [[Authentication and Authorization#Edge vs Node split]].
+**Why split:** the Auth.js proxy runs on every request and must not pull in the
+Prisma adapter (which can't run in the edge/proxy context). So `auth.config.ts`
+exports a lightweight config (providers + JWT callbacks); `auth.ts` extends it with
+the Prisma adapter for full DB-backed sign-in. See
+[[Authentication and Authorization#Edge vs Node split]].
 
 ---
 
@@ -232,11 +250,12 @@ flowchart LR
 | Decision | Alternative | Why we picked this |
 |---|---|---|
 | **Postgres-as-queue** for scheduling | Redis + BullMQ | Avoid extra infra. Atomic `updateMany` with status filter prevents double-claim. Scales to thousands of users before becoming a bottleneck. |
-| **JWT sessions** with Prisma adapter | Database sessions | Edge proxy can't talk to Prisma. JWT is verifiable in edge. User + Account rows still persist via the adapter. |
-| **Direct browser → Cloudinary** | Through Vercel proxy | Vercel function body cap (4.5 MB) + 60s timeout would fail on most reels. |
+| **JWT sessions** with Prisma adapter | Database sessions | The Auth.js proxy can't talk to Prisma; JWT is verifiable without a DB hit. User + Account rows still persist via the adapter. |
+| **Direct browser → Cloudinary** | Through the app server | Keeps large media off the app process (and off any host's request-body/timeout limits). |
 | **HMAC-signed approval tokens** | DB rows for tokens | Stateless; recipients act without sign-in; no token-cleanup job. |
 | **Meta long-lived (60d) tokens** | Short-lived re-auth flow | Single OAuth flow per user; daily refresh cron extends in place. |
-| **Cron via cron-job.org** | Vercel Pro | Vercel Hobby cron is now 1/day; external service is free, reliable, 1-min granularity. See [[Scheduling and Cron]]. |
+| **Cron via cron-job.org** | On-host cron | Render's built-in cron can't run sub-minute; the external pinger is free, reliable, and doubles as a keep-awake on the free plan. See [[Scheduling and Cron]]. |
+| **Persistent server (Render)** | Serverless (Vercel) | Serverless breaks the sub-minute cron and long uploads (YouTube/Drive). A persistent Node server keeps both working. |
 | **Granular_scopes fallback** | Block sign-in flow | Meta's new Business Login Flow returns no Pages from `/me/accounts`; we discover them from `debug_token`. See [[Instagram Publishing#granular_scopes fallback]]. |
 
 ---

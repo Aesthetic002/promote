@@ -1,6 +1,6 @@
 ---
 tags: [instagram, meta, oauth, graph-api, publishing]
-date: 2026-05-10
+date: 2026-08-13
 parent: "[[README]]"
 ---
 
@@ -27,7 +27,8 @@ How we connect a user's IG Business account, store credentials securely, publish
 
 We use Meta's **Instagram Graph API for Business** — the official path. The user grants access via Facebook OAuth; the resulting token can publish reels to their IG Business account.
 
-Three pieces of state we persist per IG connection (see [[Database Schema#IgAccount]]):
+IG connections are stored as `SocialAccount` rows with `platform = INSTAGRAM` (see
+[[Database Schema#SocialAccount]]). The key state per connection:
 
 | Field | Source | Used for |
 |---|---|---|
@@ -59,8 +60,9 @@ sequenceDiagram
     App->>Meta: GET /v23.0/oauth/access_token (fb_exchange_token grant)
     Meta-->>App: long-lived user token (60d)
     App->>App: discoverIgAccounts(token)
+    Note over App: upsert as SocialAccount(platform=INSTAGRAM)
     App->>App: AES-encrypt page token
-    App->>App: upsert IgAccount row
+    App->>App: upsert SocialAccount row
     App-->>Browser: 302 → /settings?connected=1
 ```
 
@@ -163,7 +165,8 @@ The polling step is critical. The original n8n workflow used a fixed 60-second w
 
 **Permalink fetch** is best-effort. We use `.catch(() => null)` — if Meta is slow or the field isn't ready yet, we proceed without it. The post detail page falls back to `https://www.instagram.com/p/{mediaId}/` (sometimes works) or hides the link.
 
-`maxDuration = 300` is set on `app/api/posts/[id]/publish/route.ts` so the function isn't killed mid-poll on Vercel.
+`maxDuration = 300` is set on `app/api/posts/[id]/publish/route.ts`. On Render's
+persistent server there's no serverless timeout, but the value bounds the poll loop.
 
 ---
 
@@ -171,11 +174,11 @@ The polling step is critical. The original n8n workflow used a fixed 60-second w
 
 Long-lived user tokens last 60 days. Page access tokens **derived** from a long-lived user token effectively don't expire — but we refresh anyway as belt-and-suspenders.
 
-`/api/cron/refresh-tokens` runs **daily at 04:00 UTC** (in `vercel.json`):
+`/api/cron/refresh-tokens` runs **daily** via cron-job.org (see [[Scheduling and Cron#Token Refresh]]):
 
 ```ts
 const REFRESH_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
-// For every IgAccount where tokenExpiresAt is null or within 7 days:
+// For every SocialAccount where tokenExpiresAt is null or within 7 days:
 //   1. Decrypt current token
 //   2. POST /v23.0/oauth/access_token grant=fb_exchange_token  (extends 60 days)
 //   3. Re-encrypt + update tokenExpiresAt
@@ -237,7 +240,7 @@ Realistic timeline: 1–2 weeks first response, often 2–3 revision rounds, ~3�
 ## Cross-references
 
 - [[Authentication and Authorization]] — sign-in is separate from IG OAuth
-- [[Database Schema#IgAccount]] — exact field shapes
+- [[Database Schema#SocialAccount]] — exact field shapes
 - [[Scheduling and Cron]] — how the publish queue calls into this module
 - [[Approval Flow]] — what gates a publish in production
 - Project memory: [[Meta Business Login Flow gotcha]]

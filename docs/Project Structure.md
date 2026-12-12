@@ -1,6 +1,6 @@
 ---
 tags: [structure, layout, conventions]
-date: 2026-05-10
+date: 2026-08-13
 parent: "[[README]]"
 ---
 
@@ -33,15 +33,21 @@ insta_automation/
 ├─ public/                 Static assets
 ├─ reference/              Original n8n JSON (preserved for reference)
 ├─ docs/                   This documentation
-├─ auth.ts                 NextAuth full config (Node)
-├─ auth.config.ts          NextAuth edge-safe config
+├─ auth.ts                 NextAuth full config (Node, Prisma adapter)
+├─ auth.config.ts          NextAuth lightweight config (proxy-safe)
 ├─ proxy.ts                Auth.js proxy/middleware
-├─ vercel.json             Vercel cron config (daily refresh-tokens)
-├─ next.config.ts          Next.js config (default)
+├─ Dockerfile              multi-stage build (Next standalone)
+├─ render.yaml             Render blueprint (web service + Postgres)
+├─ docker-compose.yml      local Postgres for dev
+├─ next.config.ts          Next.js config
 ├─ tsconfig.json
 ├─ package.json
 └─ .env / .env.example
 ```
+
+> [!note] Cron config
+> There is no `vercel.json` — both cron jobs run on **cron-job.org** (external),
+> not on-host. See [[Scheduling and Cron]].
 
 ---
 
@@ -87,16 +93,21 @@ app/
 ```
 app/api/
 ├─ auth/[...nextauth]/route.ts       NextAuth handlers
-├─ instagram/
-│  ├─ connect/route.ts               redirect to FB dialog
-│  ├─ callback/route.ts               token exchange + IG discovery
-│  └─ disconnect/route.ts
+├─ instagram/  connect · callback · disconnect
+├─ facebook/   connect · callback            (Meta Page publishing)
+├─ linkedin/   connect · callback
+├─ pinterest/  connect · callback
+├─ youtube/    connect · callback            (resumable upload; Shorts detect)
+├─ dropbox/    connect · callback · disconnect · files · import   (cloud import)
+├─ drive/      connect · callback · disconnect · files · import   (cloud import)
+├─ social/disconnect/route.ts        generic social-account disconnect
 ├─ posts/
-│  ├─ route.ts                       GET list, POST upload
+│  ├─ route.ts                       GET list, POST create
 │  └─ [id]/
 │     ├─ route.ts                    PATCH (caption/outline), DELETE
 │     ├─ generate-caption/route.ts   Gemini call
-│     ├─ schedule/route.ts           POST schedule (branches on approval mode), DELETE cancel
+│     ├─ schedule/route.ts           POST schedule (branches on approval mode)
+│     ├─ targets/route.ts            pick which social accounts to publish to
 │     ├─ publish/route.ts            manual "Post Now"
 │     └─ request-approval/route.ts   re-send the approval email
 ├─ editor-invites/
@@ -106,8 +117,8 @@ app/api/
 ├─ upload/sign/route.ts              Cloudinary signed-upload params
 ├─ onboarding/route.ts               POST role + onboarded=true
 └─ cron/
-   ├─ publish/route.ts               every-minute (external cron-job.org)
-   └─ refresh-tokens/route.ts        daily (Vercel cron)
+   ├─ publish/route.ts               publish loop (cron-job.org)
+   └─ refresh-tokens/route.ts        daily token refresh (cron-job.org)
 ```
 
 **Naming convention:** API routes use HTTP methods (GET/POST/PATCH/DELETE) inside `route.ts`. No verbs in URL paths (RESTful). Sub-actions live in nested folders (e.g. `posts/[id]/publish/`) so they remain discoverable.
@@ -119,22 +130,29 @@ app/api/
 ```
 lib/
 ├─ db.ts                   Prisma singleton (avoids reconnects in dev)
-├─ env.ts                  Typed lazy env access (one place to validate)
+├─ env.ts                  Typed lazy env access
+├─ origin.ts               getPublicOrigin() — correct OAuth redirect_uri behind a proxy
 ├─ utils.ts                shadcn cn() merger
 ├─ permissions.ts          workspace ACL helpers
 ├─ crypto/
-│  ├─ encryption.ts        AES-256-GCM (IG tokens)
+│  ├─ encryption.ts        AES-256-GCM (all tokens at rest)
 │  └─ tokens.ts            HMAC signed approval tokens
-├─ instagram/
-│  ├─ oauth.ts             authorize URL, code exchange, granular_scopes discovery
-│  └─ publish.ts           container → poll → publish → permalink pipeline
+├─ publish/               ← multi-platform publish
+│  ├─ index.ts             fan-out router + published email
+│  ├─ instagram.ts · facebook.ts · linkedin.ts · pinterest.ts · youtube.ts
+├─ instagram/oauth.ts      Meta OAuth + granular_scopes discovery
+├─ linkedin/oauth.ts       LinkedIn OAuth
+├─ youtube/oauth.ts        YouTube (Google) OAuth + channel lookup
+├─ dropbox/  oauth.ts · client.ts    connect, refresh, list, temporary links
+├─ drive/    oauth.ts · client.ts    connect, refresh, list, download
 ├─ cloudinary/
-│  └─ sign.ts              SHA-1 upload param signing
+│  ├─ sign.ts              SHA-1 upload param signing
+│  └─ upload.ts            uploadRemoteUrl (Dropbox) + uploadBuffer (Drive)
 ├─ email/
-│  ├─ resend.ts            Resend client
-│  └─ templates.ts         approval email HTML
+│  ├─ resend.ts            transport selection: Gmail SMTP (nodemailer) or Resend
+│  └─ templates.ts         approval + published email HTML
 └─ gemini/
-   └─ caption.ts           Gemini 2.5 Flash prompt + call
+   └─ caption.ts           Gemini prompt + call
 ```
 
 > [!tip] Boundaries
@@ -160,6 +178,10 @@ components/
 ├─ post-detail-editor.tsx             caption editor, generate, publish, retry, delete
 ├─ post-schedule-card.tsx             datetime picker + schedule action
 ├─ post-uploader.tsx                  drag-drop + Cloudinary direct upload
+├─ post-stepper.tsx                   journey stepper (Media→Caption→Accounts→Publish→Live)
+├─ social-account-picker.tsx          pick target accounts (per-platform, video-only filters)
+├─ platform-preview.tsx               per-platform live post preview
+├─ cloud-import-picker.tsx            Dropbox/Drive file picker modal
 └─ workspace-banner.tsx               top strip showing active creator (editor view)
 ```
 

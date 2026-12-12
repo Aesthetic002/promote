@@ -1,336 +1,219 @@
 ---
 tags: [database, prisma, schema, models]
-date: 2026-05-10
+date: 2026-08-13
 parent: "[[README]]"
 ---
 
 # Database Schema
 
-All Prisma models, fields, indexes, and the relations between them. The source of truth is `prisma/schema.prisma`; this note explains intent.
+All Prisma models, enums, and relations. The source of truth is
+`prisma/schema.prisma`; this note explains intent. Regenerate the client after any
+edit (`npx prisma generate`) and create a migration (`npx prisma migrate dev`).
 
 ---
 
 ## Table of Contents
 
-- [[#Entity Diagram|Entity Diagram]]
+- [[#Entity Overview|Entity Overview]]
 - [[#User|User]]
-- [[#Account / Session|Account / Session]]
-- [[#IgAccount|IgAccount]]
+- [[#Account / Session|Account / Session (NextAuth)]]
+- [[#SocialAccount|SocialAccount]]
+- [[#StorageConnection|StorageConnection]]
 - [[#Post|Post]]
-- [[#PostStatus|PostStatus]]
+- [[#PostTarget|PostTarget]]
 - [[#Preferences|Preferences]]
 - [[#EditorAssignment|EditorAssignment]]
+- [[#ApprovalToken|ApprovalToken]]
 - [[#SheetConnection|SheetConnection (deferred)]]
-- [[#ApprovalToken|ApprovalToken (model exists, not used)]]
+- [[#Enums|Enums]]
 - [[#Migrations|Migrations]]
 
 ---
 
-## Entity Diagram
+## Entity Overview
 
 ```mermaid
 erDiagram
-    User ||--o{ Account : has
-    User ||--o{ Session : has
-    User ||--o{ IgAccount : owns
-    User ||--o| Preferences : has
+    User ||--o{ SocialAccount : owns
+    User ||--o{ StorageConnection : owns
     User ||--o{ Post : owns
-    User ||--o{ EditorAssignment : "as creator"
-    User ||--o{ EditorAssignment : "as editor"
-    IgAccount ||--o{ Post : posts
-    Post ||--o{ ApprovalToken : has
-
-    User {
-        string id PK
-        string email UK
-        string name
-        UserRole role
-        bool onboarded
-    }
-    IgAccount {
-        string id PK
-        string userId FK
-        string igBusinessId
-        string pageId
-        text pageAccessToken "AES-encrypted"
-        datetime tokenExpiresAt
-        datetime disconnectedAt
-    }
-    Post {
-        string id PK
-        string userId FK
-        string igAccountId FK
-        PostSource source
-        text videoUrl
-        text outline
-        text caption
-        PostStatus status
-        datetime scheduledAt
-        datetime postedAt
-        string igMediaId
-        text igPermalink
-    }
-    EditorAssignment {
-        string id PK
-        string creatorId FK
-        string editorId FK
-        AssignmentStatus status
-        AssignmentInitiator initiatedBy
-    }
+    User ||--|| Preferences : has
+    User ||--o{ EditorAssignment : "creator/editor"
+    SocialAccount ||--o{ Post : "legacy single-account"
+    SocialAccount ||--o{ PostTarget : "multi-account target"
+    Post ||--o{ PostTarget : "fans out to"
+    Post ||--o{ ApprovalToken : "email approval"
 ```
+
+Two publishing paths coexist:
+- **Legacy single-account** — `Post.socialAccountId` points at one account.
+- **Multi-account (current)** — the post has one **`PostTarget`** per chosen
+  account, each tracked independently.
+
+The cron worker uses `PostTarget` rows when present and falls back to the legacy
+single-account path otherwise.
 
 ---
 
 ## User
 
-```prisma
-model User {
-  id            String    @id @default(cuid())
-  name          String?
-  email         String    @unique
-  emailVerified DateTime?
-  image         String?
-  role          UserRole?  // null until onboarded
-  onboarded     Boolean    @default(false)
-  // ...relations
-}
+Identity + role. `role` is `null` until the user completes `/onboarding`; `onboarded`
+gates access to the app. Relations fan out to social accounts, storage connections,
+posts, preferences, and both sides of the editor relationship.
 
-enum UserRole { CREATOR  EDITOR }
-```
-
-`role` is null between first sign-in and completing `/onboarding`. The `(app)` layout enforces redirect to `/onboarding` while `onboarded == false`. See [[Editor Role#Onboarding]].
-
-`email` is uniqued — one Reels Bot identity per email regardless of provider. NextAuth's `Account` table separately tracks each OAuth provider linked to that email.
+Key fields: `email` (unique), `role` (`CREATOR | EDITOR | null`), `onboarded`.
 
 ---
 
-## Account / Session
+## Account / Session (NextAuth)
 
-Standard NextAuth-adapter shape. Persisted by Prisma adapter on first sign-in. We use **JWT session strategy**, so `Session` rows aren't actually queried for auth — but the model exists in case we later move to database sessions.
-
-`Account` rows hold `access_token` and `refresh_token` from the OAuth provider. We don't currently use these for anything beyond identity (no Google API calls), but if we ever ship Sheets sync (deferred), they're already there.
+Standard Auth.js Prisma-adapter tables (`Account`, `Session`, `VerificationToken`).
+`Account` holds the Google OAuth linkage. Sessions use the **JWT** strategy, so the
+`Session` table is present for adapter compatibility but not the primary session
+store. See [[Authentication and Authorization]].
 
 ---
 
-## IgAccount
+## SocialAccount
 
-```prisma
-model IgAccount {
-  id              String   @id @default(cuid())
-  userId          String   // owning creator
-  igBusinessId    String   // Instagram Business Account ID (e.g. "17841436228275979")
-  username        String?  // cached @handle
-  pageId          String   // Facebook Page that owns this IG account
-  pageAccessToken String   @db.Text  // AES-256-GCM encrypted
-  tokenExpiresAt  DateTime?
-  connectedAt     DateTime @default(now())
-  disconnectedAt  DateTime?
+A connected account on **any** publish platform (replaces the old IG-only
+`IgAccount`).
 
-  @@unique([userId, igBusinessId])
-}
-```
+| Field | Purpose |
+|---|---|
+| `platform` | `INSTAGRAM \| FACEBOOK \| LINKEDIN \| PINTEREST \| YOUTUBE` |
+| `accountId` | platform-specific id (IG business id, FB page id, LinkedIn URN, channel id) |
+| `accessToken` | **encrypted** access token |
+| `refreshToken` | **encrypted** refresh token (YouTube/Google; null for Meta's long-lived tokens) |
+| `pageId` | Meta: the FB Page id (IG publishing needs the page token) |
+| `tokenExpiresAt` | for refresh scheduling |
+| `disconnectedAt` | soft-disconnect marker |
 
-> [!important] `pageAccessToken` is encrypted at rest
-> Encrypted with `lib/crypto/encryption.ts` using `ENCRYPTION_KEY`. **Never** log or expose this column. Only `lib/instagram/publish.ts` and the token-refresh cron decrypt it. See [[Instagram Publishing#Token security]].
+Unique on `(userId, platform, accountId)`. See [[Publishing]] and
+[[Instagram Publishing]].
 
-`disconnectedAt` is a soft-delete sentinel. The `[id]/disconnect` route sets it; the publish cron skips accounts with `disconnectedAt != null`. Keeping the row around (vs hard delete) preserves historical post records.
+---
+
+## StorageConnection
+
+A cloud source the user imports media **from** — deliberately separate from
+`SocialAccount` so it never enters the publishing flow.
+
+| Field | Purpose |
+|---|---|
+| `provider` | `DROPBOX \| GOOGLE_DRIVE` |
+| `accessToken` / `refreshToken` | **encrypted**; Drive uses refresh tokens |
+| `accountId` / `displayName` | connected identity, for display |
+
+Unique on `(userId, provider)`. See [[Cloud Import]].
 
 ---
 
 ## Post
 
-```prisma
-model Post {
-  id            String      @id @default(cuid())
-  userId        String      // CREATOR who owns this post
-  igAccountId   String
+The central object. One row per planned post.
 
-  source        PostSource  // UPLOAD | SHEET (Sheet not used yet)
-  videoUrl      String      @db.Text
-  thumbnailUrl  String?     @db.Text
-  outline       String      @db.Text
-  caption       String?     @db.Text
+| Field group | Fields |
+|---|---|
+| Ownership | `userId`, `socialAccountId?` (legacy), `platform?` |
+| Media | `mediaType` (`VIDEO \| PHOTO \| CAROUSEL`), `mediaUrl`, `mediaUrls[]`, `thumbnailUrl` |
+| Content | `source` (`UPLOAD \| SHEET`), `outline`, `caption?` |
+| State | `status` (see [[#Enums]]), `scheduledAt?`, `postedAt?` |
+| Publish artifacts | `platformPostId?`, `platformUrl?` |
+| Legacy IG | `igContainerId?`, `igMediaId?`, `igPermalink?` (kept for old rows) |
+| Failure | `retryCount`, `errorMessage?` |
 
-  status        PostStatus  @default(DRAFT)
-  scheduledAt   DateTime?
-  postedAt      DateTime?
-
-  // IG publishing artifacts
-  igContainerId String?
-  igMediaId     String?
-  igPermalink   String?     @db.Text  // deep link added in Phase 8
-
-  // Sheet sync (deferred)
-  sheetRowId    String?
-  sheetRowIndex Int?
-
-  // Failure tracking
-  retryCount    Int         @default(0)
-  errorMessage  String?     @db.Text
-
-  createdAt     DateTime    @default(now())
-  updatedAt     DateTime    @updatedAt
-
-  @@index([userId, status])
-  @@index([status, scheduledAt])
-}
-```
-
-The two indexes matter:
-
-- `[userId, status]` — list-page query (`findMany where userId=... order by createdAt`).
-- `[status, scheduledAt]` — the **cron worker's claim query** scans `status=SCHEDULED AND scheduledAt <= now`. Without this index it would table-scan every minute.
-
-`userId` always points to a **CREATOR**, never an editor. Editors operate within other users' posts via the `EditorAssignment` join. See [[Editor Role]].
+Indexed on `(userId, status)` and `(status, scheduledAt)` — the latter is what the
+cron query filters on. `socialAccountId` is `null` until the creator picks target
+accounts at scheduling time.
 
 ---
 
-## PostStatus
+## PostTarget
 
-```prisma
-enum PostStatus {
-  DRAFT
-  CAPTION_PENDING
-  PENDING_APPROVAL
-  SCHEDULED
-  PUBLISHING
-  POSTED
-  REJECTED
-  FAILED
-}
-```
+One row per social account a post publishes to — the mechanism for multi-account
+fan-out and **per-target** success/failure.
 
-```mermaid
-stateDiagram-v2
-    [*] --> DRAFT: upload
-    DRAFT --> SCHEDULED: schedule (mode=AUTO)
-    DRAFT --> PENDING_APPROVAL: schedule (EMAIL/MANUAL)
-    PENDING_APPROVAL --> SCHEDULED: approve
-    PENDING_APPROVAL --> REJECTED: reject
-    REJECTED --> DRAFT: edit
-    SCHEDULED --> PUBLISHING: cron claims
-    PUBLISHING --> POSTED: success
-    PUBLISHING --> FAILED: error
-    FAILED --> SCHEDULED: retry
-    POSTED --> [*]
-```
+| Field | Purpose |
+|---|---|
+| `postId` / `socialAccountId` | the pairing (unique together) |
+| `status` | `TargetStatus`: `PENDING \| PUBLISHING \| POSTED \| FAILED` |
+| `platformPostId` / `platformUrl` | per-platform result |
+| `errorMessage` | per-target failure detail |
 
-`CAPTION_PENDING` is reserved but **not currently used**; the caption generation API blocks rather than transitioning state. Could be wired up if we move generation to a background job.
-
-> [!tip] Always update status with a where-status filter
-> All transitions from `SCHEDULED → PUBLISHING` use `updateMany({ where: { status: "SCHEDULED" }, data: { status: "PUBLISHING" } })`. The `count` return tells us if we won the race against another concurrent claim. See [[Scheduling and Cron#Atomic claim]].
+See [[Publishing]] for how the router walks these.
 
 ---
 
 ## Preferences
 
-```prisma
-model Preferences {
-  userId        String        @unique  // 1:1 with creator
-  captionTone   String        @default("engaging, natural, SEO friendly")
-  hashtagCount  Int           @default(2)
-  approvalMode  ApprovalMode  @default(EMAIL)
-  defaultSlots  Json          @default("[]")  // reserved for default time slots
-  systemPrompt  String?       @db.Text       // override the Gemini system prompt entirely
-}
-
-enum ApprovalMode { AUTO  EMAIL  MANUAL }
-```
-
-`approvalMode` drives the schedule API branch (see [[Approval Flow#Schedule branch]]). `captionTone`, `hashtagCount`, `systemPrompt` are read by [[Caption Generation]].
-
-`defaultSlots` is reserved for a future "fill the next available slot" scheduling shortcut. Not currently surfaced.
-
-Editors don't have Preferences rows — only creators do. The settings page builds prefs lazily with `upsert` on first visit.
+Per-user settings (one row per user). `captionTone`, `hashtagCount`, `approvalMode`
+(`AUTO \| EMAIL \| MANUAL`), `defaultSlots` (JSON schedule slots), `systemPrompt`
+(caption-prompt override). Drives [[Caption Generation]] and [[Approval Flow]].
 
 ---
 
 ## EditorAssignment
 
-```prisma
-model EditorAssignment {
-  id          String              @id @default(cuid())
-  creatorId   String              // who owns the workspace
-  editorId    String              // who's invited
-  status      AssignmentStatus    @default(PENDING)
-  initiatedBy AssignmentInitiator // who sent the invite
-  message     String?             @db.Text
-  createdAt   DateTime            @default(now())
-  respondedAt DateTime?
-
-  @@unique([creatorId, editorId])
-  @@index([editorId, status])
-  @@index([creatorId, status])
-}
-
-enum AssignmentStatus { PENDING  ACCEPTED  DECLINED }
-enum AssignmentInitiator { CREATOR  EDITOR }
-```
-
-Many-to-many between users with one role on each end. The `[creatorId, editorId]` composite unique guarantees idempotent invites — re-inviting after a decline updates the existing row instead of duplicating. See [[Editor Role#Idempotent invites]].
-
-`initiatedBy` records direction so the recipient UI can show "X wants to be your editor" vs "X invited you to their workspace".
-
----
-
-## SheetConnection
-
-```prisma
-model SheetConnection {
-  userId        String
-  sheetId       String
-  outlineColumn String  @default("Outline")
-  fileColumn    String  @default("File Name")
-  statusColumn  String  @default("Status")
-  // ...
-}
-```
-
-The model is created and migrated, but Phase 7 (Google Sheets sync) was deferred. **Nothing reads or writes this table yet.** The schema is ready for when we ship Sheets sync.
+Many-to-many creator↔editor link. `status` (`PENDING \| ACCEPTED \| DECLINED`),
+`initiatedBy` (`CREATOR \| EDITOR`). Unique on `(creatorId, editorId)`. See
+[[Editor Role]].
 
 ---
 
 ## ApprovalToken
 
-A `model ApprovalToken` exists in `schema.prisma` from an earlier design where we'd persist token metadata in the DB. We instead chose **stateless HMAC-signed tokens** — the model is unused. See [[Approval Flow#Why HMAC, not DB rows]].
+Backs the email-approval action links. Rows carry `action` (`APPROVE \| REJECT \|
+EDIT`), a unique `token`, `expiresAt`, and `usedAt`. Note the actual email links use
+**HMAC-signed stateless tokens** ([[Approval Flow#HMAC Tokens]]); this table exists
+for auditability / one-time-use enforcement.
 
-Could be removed in a cleanup migration if/when we're sure we don't want token revocation.
+---
+
+## SheetConnection (deferred)
+
+Google Sheet ingestion source (`sheetId`, column mappings). Modeled and migrated but
+the sheet-sync feature is not wired into the current UI. `PostSource.SHEET` and the
+`sheetRow*` fields on `Post` exist for it.
+
+---
+
+## Enums
+
+| Enum | Values |
+|---|---|
+| `UserRole` | CREATOR, EDITOR |
+| `Platform` | INSTAGRAM, FACEBOOK, LINKEDIN, PINTEREST, YOUTUBE |
+| `StorageProvider` | DROPBOX, GOOGLE_DRIVE |
+| `MediaType` | VIDEO, PHOTO, CAROUSEL |
+| `PostSource` | UPLOAD, SHEET |
+| `PostStatus` | DRAFT, CAPTION_PENDING, PENDING_APPROVAL, SCHEDULED, PUBLISHING, POSTED, REJECTED, FAILED |
+| `TargetStatus` | PENDING, PUBLISHING, POSTED, FAILED |
+| `ApprovalMode` | AUTO, EMAIL, MANUAL |
+| `ApprovalAction` | APPROVE, REJECT, EDIT |
+| `AssignmentStatus` | PENDING, ACCEPTED, DECLINED |
+| `AssignmentInitiator` | CREATOR, EDITOR |
 
 ---
 
 ## Migrations
 
-```
-prisma/migrations/
-├─ 20260509113032_init                   first schema
-├─ 20260510002706_add_ig_permalink       Phase 8 polish
-└─ 20260510003649_editor_role_and_assignments   Editor role
-```
+Nine migrations in `prisma/migrations/`, notable ones:
 
-To create a new one:
+- `20260509113032_init` — original schema
+- `20260510003649_editor_role_and_assignments` — editor collaboration
+- `20260609130048_add_business_profile_and_media_library` — (template-era)
+- `20260615120000_remove_template_feature` — **drops** the Remotion render tables/enums
+- `20260623120000_add_storage_connection` — Dropbox/Drive import
+- `20260623150000_add_youtube_platform` — YouTube on the `Platform` enum
 
-```powershell
-npx prisma migrate dev --name <descriptive_name>
-```
+> [!note] Reversible feature history
+> A Remotion video-render "studio" was added, shipped, then cleanly removed —
+> including dropping its tables/enums in `remove_template_feature`. A fresh DB
+> creates then drops those tables in milliseconds while replaying history.
 
-To inspect / hand-edit the running DB:
-
-```powershell
-npx prisma studio
-```
-
-> [!danger] Production migrations
-> On Vercel, `prisma migrate deploy` runs as part of the build (via `package.json` script if you add one) — but currently we don't. Either:
-> 1. Run `npx prisma migrate deploy` against `DATABASE_URL` from your machine before deploying schema changes
-> 2. Or add `"build": "prisma migrate deploy && next build"` to `package.json`
->
-> Today we just `migrate dev` locally (which targets the same Neon DB), and the Prisma client is regenerated by Vercel's build automatically.
-
----
-
-## Cross-references
-
-- [[Architecture]] — where the DB sits in the system
-- [[Editor Role]] — assignment lifecycle
-- [[Instagram Publishing]] — how `IgAccount.pageAccessToken` is used
-- [[Approval Flow]] — `Post.status` PENDING_APPROVAL transitions
+> [!important] Binary targets
+> The generator sets `binaryTargets = ["native", "debian-openssl-3.0.x"]` so the
+> Prisma query engine binary resolves both on Windows dev and in the Linux
+> (OpenSSL 3) production container. Missing the second target throws
+> `PrismaClientInitializationError` in prod.

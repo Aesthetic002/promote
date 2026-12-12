@@ -1,6 +1,6 @@
 ---
 tags: [development, local, setup, debugging]
-date: 2026-05-10
+date: 2026-08-13
 parent: "[[README]]"
 ---
 
@@ -29,7 +29,7 @@ How to get the project running locally and what to know about Windows-specific q
 |---|---|
 | Node.js | 22.12 |
 | npm | 10.9 |
-| Postgres | Neon (cloud, no local install) |
+| Postgres | local via Docker (`docker-compose.yml`), or any Postgres |
 | OS | Windows 11 (PowerShell) — should also work on macOS / Linux |
 
 A code editor (VSCode is what we used), and Obsidian if you want to read these docs as wikilinks.
@@ -48,12 +48,14 @@ Provision the cloud services and gather keys (one-time per service):
 
 | Service | What you need | Where |
 |---|---|---|
-| Neon Postgres | connection string | https://neon.tech → new project |
-| Google Cloud OAuth | client ID + secret | GCP Console → Credentials → OAuth Client |
+| Postgres | local via `docker compose up -d` (or a hosted connection string) | `docker-compose.yml` |
+| Google Cloud OAuth | client ID + secret (login + Drive + YouTube) | GCP Console → Credentials → OAuth Client |
 | Meta App | App ID + Secret | https://developers.facebook.com/apps → new App (Business) |
+| LinkedIn | client ID + secret | linkedin.com/developers |
+| Dropbox | app key + secret | dropbox.com/developers/apps |
 | Cloudinary | cloud name + key + secret | cloudinary.com → Dashboard → API Keys |
 | Gemini | API key | https://aistudio.google.com/app/apikey |
-| Resend | API key | https://resend.com/api-keys |
+| Email | Gmail app password (SMTP) or a Resend API key | myaccount.google.com/apppasswords / resend.com |
 
 Copy `.env.example` → `.env` and paste each value. See [[Environment Variables]] for the exact list.
 
@@ -64,9 +66,10 @@ Generate secrets locally:
 [Convert]::ToBase64String((1..32 | %{[byte](Get-Random -Max 256)}))
 ```
 
-Apply migrations against your Neon DB:
+Start the local Postgres, then apply migrations:
 
 ```powershell
+docker compose up -d
 npx prisma migrate dev
 ```
 
@@ -205,7 +208,7 @@ Full reference: [[Instagram Publishing#granular_scopes fallback]].
 
 ## Debugging Cron
 
-Vercel cron doesn't run in dev. Manually trigger:
+The cron (cron-job.org) doesn't hit your localhost in dev. Manually trigger:
 
 ```powershell
 $secret = (Get-Content .env | ?{$_ -match '^CRON_SECRET=(.*)'}) -replace '.*="?([^"]+)"?.*','$1'

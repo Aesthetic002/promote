@@ -18,7 +18,7 @@ days. Both are fine for a portfolio/demo; upgrade the plans for real traffic.
 ## 2. Create the Blueprint
 
 1. https://dashboard.render.com → **New → Blueprint**
-2. Connect the GitHub repo `Aesthetic002/Insta-Auto`
+2. Connect the GitHub repo `Aesthetic002/promote`
 3. Render detects `render.yaml` → it proposes a **web service** (`promote`) + a
    **Postgres** (`promote-db`)
 4. Click **Apply**. Render creates the DB and starts the first Docker build
